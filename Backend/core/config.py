@@ -40,6 +40,14 @@ class Settings(BaseSettings):
     embedding_model: str = "intfloat/e5-small-v2"
     huggingface_api_key: Optional[str] = None 
     hf_inference_api_url: Optional[str] = None 
+    hf_chat_model: str = "microsoft/phi-4"
+    hf_inference_timeout_seconds: float = 60.0
+
+    rag_retrieval_k: int = 20
+    rag_final_k: int = 5
+    rag_relevance_threshold: float = 0.3
+    rag_reranker_enabled: bool = True
+    rag_reranker_model: str = "cross-encoder/ms-marco-MiniLM-L6-v2"
 
     mongodb_uri: str
     mongodb_db: str
