@@ -1,10 +1,16 @@
-from langchain_chroma import Chroma
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain_community.document_loaders import PyMuPDFLoader
-import os, httpx, requests
-from rag.exceptions import ContextNotFoundError, QueryProcessingError, EnvironmentError
-from typing import List, Iterable
+from functools import lru_cache
 import logging
+import os
+from typing import Iterable, List
+
+import requests
+from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain_chroma import Chroma
+from langchain_community.document_loaders import PyMuPDFLoader
+from sentence_transformers import CrossEncoder
+
+from core.config import settings
+from rag.exceptions import ContextNotFoundError, QueryProcessingError, EnvironmentError
 
 logger = logging.getLogger(__name__)
 
@@ -23,70 +29,137 @@ def split_docs(documents: List[Iterable], metadata: dict = None):
     chunks = []
     for doc in documents:
         doc_chunks = splitter.split_documents([doc])
-        for chunk in doc_chunks:
+        for chunk_index, chunk in enumerate(doc_chunks):
             chunk.metadata.update(doc.metadata) 
             if metadata:
                 chunk.metadata.update(metadata) 
+            chunk.metadata["chunk_index"] = chunk_index
             chunks.append(chunk)
 
     return chunks
 
-def get_relevant_chunks(vectorstore: Chroma, query: str, filter=None, relevance_threshold=0.3, k=5):
+@lru_cache(maxsize=2)
+def _get_reranker(model_name: str):
+    """Load and reuse a local cross-encoder for candidate reranking."""
+    return CrossEncoder(model_name)
+
+
+def get_relevant_chunks(
+    vectorstore: Chroma,
+    query: str,
+    filter=None,
+    relevance_threshold: float = None,
+    k: int = None,
+    final_k: int = None,
+):
     logger.debug(f"Fetching relevant chunks for query: {query}")
-    relevant_chunks = vectorstore.similarity_search_with_relevance_scores(query, k=k, filter=filter)
-    if(len(relevant_chunks) == 0 or relevant_chunks[0][1] < relevance_threshold):
+    candidate_k = k or settings.rag_retrieval_k
+    final_k = final_k or settings.rag_final_k
+    relevance_threshold = (
+        settings.rag_relevance_threshold
+        if relevance_threshold is None
+        else relevance_threshold
+    )
+
+    candidates = vectorstore.similarity_search_with_relevance_scores(
+        query,
+        k=candidate_k,
+        filter=filter,
+    )
+    relevant_chunks = [
+        (document, float(score))
+        for document, score in candidates
+        if score >= relevance_threshold
+    ]
+
+    if not relevant_chunks:
         logger.warning("No relevant documents found for the query!")
         raise ContextNotFoundError("No relevant documents found for the query!")
+
+    if settings.rag_reranker_enabled:
+        try:
+            reranker = _get_reranker(settings.rag_reranker_model)
+            pairs = [(query, document.page_content) for document, _ in relevant_chunks]
+            rerank_scores = reranker.predict(pairs, batch_size=16, show_progress_bar=False)
+            relevant_chunks = [
+                (document, float(score))
+                for (document, _), score in zip(relevant_chunks, rerank_scores)
+            ]
+        except Exception:
+            logger.exception("Reranking failed; keeping dense retrieval ordering.")
+
+    relevant_chunks.sort(key=lambda item: item[1], reverse=True)
+    relevant_chunks = relevant_chunks[:final_k]
     logger.info(f"Found {len(relevant_chunks)} relevant chunks for query: {query}")
     return relevant_chunks 
 
 def get_context(vectorstore: Chroma, query: str, filter=None):
     relevant_chunks = get_relevant_chunks(vectorstore, query, filter)
-    context = ""
+    context_parts = []
     sources = []
-    for doc, _ in relevant_chunks:
+    citations = []
+    seen_sources = set()
+    for index, (doc, _) in enumerate(relevant_chunks, start=1):
         page = doc.metadata.get("page", "N/A")
         source = doc.metadata.get("file_name", "Unknown")
-        sources.append(f"{source} (page {page})")
-        context += f"{doc.page_content}\n\n"
+        file_id = doc.metadata.get("file_id")
+        citation_id = f"S{index}"
+        source_label = f"{source} (page {page})"
+        if source_label not in seen_sources:
+            sources.append(source_label)
+            seen_sources.add(source_label)
+        citations.append({
+            "citation_id": citation_id,
+            "file_id": file_id,
+            "file_name": source,
+            "page": page,
+            "chunk_index": doc.metadata.get("chunk_index"),
+        })
+        context_parts.append(f"[{citation_id}] {source_label}\n{doc.page_content}")
 
     return {
-        "context": context.strip(),
-        "sources": sources
+        "context": "\n\n".join(context_parts),
+        "sources": sources,
+        "citations": citations,
     }
 
 
 def ask_query(context: str, query: str, url: str = None):
     logger.debug(f"Preparing to ask query: {query}")
-    API_URL = url or os.getenv("HUGGINGFACE_INFERENCE_API_URL")
-    if not API_URL:
-        logger.error("API URL is missing. Set the API_URL environment variable.")
+    api_url = url or settings.hf_inference_api_url
+    if not api_url:
+        logger.error("Hugging Face inference API URL is missing.")
         raise EnvironmentError("API URL is missing. Set the API_URL environment variable.")
-    API_KEY = os.getenv("HUGGINGFACE_API_KEY")
-    if not API_KEY:
+    if not settings.huggingface_api_key:
         logger.error("Hugging Face API key is missing. Set HUGGINGFACE_API_KEY environment variable.")
         raise EnvironmentError("Hugging Face API key is missing. Set HUGGINGFACE_API_KEY environment variable.")
 
-    headers = { "Authorization": f"Bearer {API_KEY}" }
-    prompt = f"""
-                You are an intelligent assistant. Your task is to answer the user's question based ONLY on the provided context.
-                If the answer is not found in the context, clearly state that you don't have enough information.
-                Avoid making up answers or using external knowledge.\n
-                Context:
-                {context}\n
-                Question:
-                {query}\n
-                Answer:
-            """
+    headers = {"Authorization": f"Bearer {settings.huggingface_api_key}"}
+    prompt = f"""Answer the user's question using only the supplied context.
+If the context does not contain enough information, say so. Do not use outside knowledge.
+For each factual claim, cite the supporting context label such as [S1]. Do not invent citations.
+
+Context:
+{context}
+
+Question:
+{query}
+
+Answer:"""
     payload = {
         "messages": [
-            { "role": "user", "content": prompt.strip() } 
+            {"role": "user", "content": prompt}
         ],
-        "model": "microsoft/phi-4"
+        "model": settings.hf_chat_model,
     }
     try:
         logger.info("Sending query to Hugging Face API.")
-        response = requests.post(API_URL, headers=headers, json=payload)
+        response = requests.post(
+            api_url,
+            headers=headers,
+            json=payload,
+            timeout=settings.hf_inference_timeout_seconds,
+        )
         response.raise_for_status()
         result = response.json()
         logger.info("Query processed successfully.")
@@ -108,5 +181,6 @@ def process_query(query: str, vectorstore: Chroma, filter: dict=None):
 
     return {
         "response": results['content'],
-        "sources": list(set(context["sources"])),
+        "sources": context["sources"],
+        "citations": context["citations"],
     }
