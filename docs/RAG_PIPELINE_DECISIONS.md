@@ -46,11 +46,11 @@ This addresses noisy top-k context and untraceable answer claims. Reranking impr
 
 The second-stage model increases warm-query latency and uses local CPU/GPU. Settings allow it to be disabled or changed. The default candidate/final counts are starting values, not universal optima; they should be tuned on a labeled question set.
 
-## Run 3 — inference reliability and migration note
+## Deferred embedding migration
 
 ### Decision
 
-Read the configured HF inference URL and chat model from settings, send a finite request timeout, and retain the current provider protocol. Do not silently change the embedding model or E5 text formatting in this branch.
+The query path now reads the configured HF inference URL and chat model from settings and sends a finite request timeout. The current provider protocol and default generation model are retained. This branch does not silently change the embedding model or E5 text formatting.
 
 ### Problem addressed
 
