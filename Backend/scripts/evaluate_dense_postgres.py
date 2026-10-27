@@ -1,8 +1,8 @@
-"""Build an isolated PostgreSQL index from the selected webpage and evaluate dense retrieval.
+"""Build an isolated PostgreSQL index and compare dense, BM25, and fused retrieval.
 
 Run from Backend in Docker, for example:
-    docker compose --profile evaluation run --rm rag-eval --list-chunks
-    docker compose --profile evaluation run --rm rag-eval --dataset tests/data/rag_web_eval.json
+    docker compose --profile evaluation run --rm rag-eval python -m scripts.evaluate_dense_postgres --list-chunks
+    docker compose --profile evaluation run --rm rag-eval python -m scripts.evaluate_dense_postgres --dataset tests/data/rag_web_eval.json
 """
 
 import argparse
@@ -26,6 +26,9 @@ SOURCE_URL = "https://docs.langchain.com/langsmith/evaluate-rag-tutorial"
 EMBEDDING_MODEL_NAME = "intfloat/e5-small-v2"
 VECTOR_DIMENSIONS = 384
 TABLE_NAME = "rag_eval_chunks"
+BM25_INDEX_NAME = "rag_eval_chunks_content_bm25_idx"
+RRF_CONSTANT = 60
+HYBRID_CANDIDATE_K = 20
 
 
 def _chunk_reference(index: int, text: str) -> str:
@@ -91,6 +94,7 @@ def _prepare_index(records: list[dict], database_url: str) -> None:
                     embedding VECTOR({VECTOR_DIMENSIONS}) NOT NULL
                 )"""
             )
+            cursor.execute(f"DROP INDEX IF EXISTS {BM25_INDEX_NAME}")
             cursor.execute(f"TRUNCATE TABLE {TABLE_NAME}")
             cursor.executemany(
                 f"""INSERT INTO {TABLE_NAME} (chunk_id, chunk_index, content, embedding)
@@ -100,12 +104,28 @@ def _prepare_index(records: list[dict], database_url: str) -> None:
                     for record, embedding in zip(records, embeddings)
                 ],
             )
+            cursor.execute(
+                f"""CREATE INDEX {BM25_INDEX_NAME} ON {TABLE_NAME}
+                    USING bm25(content) WITH (text_config='english')"""
+            )
 
 
 def _percentile(values: list[float], quantile: float) -> float:
     ordered = sorted(values)
     position = max(0, math.ceil(quantile * len(ordered)) - 1)
     return ordered[position]
+
+
+def _reciprocal_rank_fusion(*ranked_lists: list[str], limit: int) -> list[str]:
+    scores: dict[str, float] = {}
+    for ranked_list in ranked_lists:
+        for rank, chunk_id in enumerate(ranked_list, start=1):
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + 1 / (RRF_CONSTANT + rank)
+    return sorted(scores, key=lambda chunk_id: (-scores[chunk_id], chunk_id))[:limit]
+
+
+def _score_rankings(ranked_results: list[list[str]], relevant_results: list[set[str]], k: int) -> dict:
+    return retrieval_metrics(ranked_results, relevant_results, k)
 
 
 def evaluate(dataset_path: Path, database_url: str, k: int, source_digest: str, records: list[dict]) -> dict:
@@ -117,50 +137,104 @@ def evaluate(dataset_path: Path, database_url: str, k: int, source_digest: str, 
             raise ValueError(f"Case {case['id']} contains unknown gold chunks: {sorted(missing_ids)}")
 
     embedding_model = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL_NAME)
-    ranked_results = []
     relevant_results = []
-    latencies_ms = []
+    ranked_by_mode = {"dense": [], "bm25": [], "hybrid_rrf": []}
+    latencies_by_mode = {"dense": [], "bm25": [], "hybrid_rrf": []}
     per_query = []
+    candidate_k = max(k, HYBRID_CANDIDATE_K)
 
     with psycopg.connect(database_url) as connection:
         register_vector(connection)
         with connection.cursor() as cursor:
             for case in cases:
-                started_at = time.perf_counter()
+                dense_started_at = time.perf_counter()
                 query_embedding = embedding_model.embed_query(case["query"])
+                embedding_latency_ms = (time.perf_counter() - dense_started_at) * 1000
                 cursor.execute(
                     f"""SELECT chunk_id FROM {TABLE_NAME}
                         ORDER BY embedding <=> %s::vector
                         LIMIT %s""",
                     (query_embedding, k),
                 )
-                ranked_chunk_ids = [row[0] for row in cursor.fetchall()]
-                latency_ms = (time.perf_counter() - started_at) * 1000
+                dense_top_k = [row[0] for row in cursor.fetchall()]
+                dense_latency_ms = (time.perf_counter() - dense_started_at) * 1000
 
-                ranked_results.append(ranked_chunk_ids)
+                hybrid_dense_started_at = time.perf_counter()
+                cursor.execute(
+                    f"""SELECT chunk_id FROM {TABLE_NAME}
+                        ORDER BY embedding <=> %s::vector
+                        LIMIT %s""",
+                    (query_embedding, candidate_k),
+                )
+                dense_candidates = [row[0] for row in cursor.fetchall()]
+                hybrid_dense_latency_ms = (time.perf_counter() - hybrid_dense_started_at) * 1000
+
+                bm25_started_at = time.perf_counter()
+                cursor.execute(
+                    f"""SELECT chunk_id FROM {TABLE_NAME}
+                        ORDER BY content <@> to_bm25query(%s, '{BM25_INDEX_NAME}')
+                        LIMIT %s""",
+                    (case["query"], candidate_k),
+                )
+                bm25_candidates = [row[0] for row in cursor.fetchall()]
+                bm25_latency_ms = (time.perf_counter() - bm25_started_at) * 1000
+
+                ranked_modes = {
+                    "dense": dense_top_k,
+                    "bm25": bm25_candidates[:k],
+                    "hybrid_rrf": _reciprocal_rank_fusion(
+                        dense_candidates,
+                        bm25_candidates,
+                        limit=k,
+                    ),
+                }
+                hybrid_latency_ms = embedding_latency_ms + hybrid_dense_latency_ms + bm25_latency_ms
+                mode_latencies = {
+                    "dense": dense_latency_ms,
+                    "bm25": bm25_latency_ms,
+                    "hybrid_rrf": hybrid_latency_ms,
+                }
+
                 relevant_results.append(set(case["relevant_chunk_ids"]))
-                latencies_ms.append(latency_ms)
+                for mode in ranked_by_mode:
+                    ranked_by_mode[mode].append(ranked_modes[mode])
+                    latencies_by_mode[mode].append(mode_latencies[mode])
                 per_query.append({
                     "id": case["id"],
-                    "latency_ms": round(latency_ms, 2),
-                    "ranked_chunk_ids": ranked_chunk_ids,
+                    "retrieval_modes": {
+                        mode: {
+                            "latency_ms": round(mode_latencies[mode], 2),
+                            "ranked_chunk_ids": ranked_modes[mode],
+                        }
+                        for mode in ranked_modes
+                    },
                     "relevant_chunk_ids": case["relevant_chunk_ids"],
                 })
 
+    latency_summary = {
+        mode: {
+            "mean": round(statistics.mean(values), 2),
+            "p50": round(_percentile(values, 0.50), 2),
+            "p95": round(_percentile(values, 0.95), 2),
+        }
+        for mode, values in latencies_by_mode.items()
+    }
+
     return {
-        "retrieval_mode": "postgresql_pgvector_exact_dense",
+        "retrieval_modes": ["dense", "bm25", "hybrid_rrf"],
         "source_url": SOURCE_URL,
         "source_sha256": source_digest,
         "embedding_model": EMBEDDING_MODEL_NAME,
         "chunk_count": len(records),
         "query_count": len(cases),
         "k": k,
-        "metrics": retrieval_metrics(ranked_results, relevant_results, k),
-        "latency_ms": {
-            "mean": round(statistics.mean(latencies_ms), 2),
-            "p50": round(_percentile(latencies_ms, 0.50), 2),
-            "p95": round(_percentile(latencies_ms, 0.95), 2),
+        "hybrid_candidate_k": candidate_k,
+        "rrf_constant": RRF_CONSTANT,
+        "metrics_by_mode": {
+            mode: _score_rankings(ranked, relevant_results, k)
+            for mode, ranked in ranked_by_mode.items()
         },
+        "latency_ms_by_mode": latency_summary,
         "queries": per_query,
     }
 
