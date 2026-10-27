@@ -12,8 +12,7 @@ def retrieval_metrics(
     """Calculate macro-averaged retrieval metrics for a set of queries.
 
     Result identifiers should be stable and comparable between retrieved and
-    relevant items. For the current Chroma index, source page references are a
-    practical identifier until stable chunk IDs are available in every record.
+    relevant items. Chunk identifiers are preferred when available.
     """
     if k < 1:
         raise ValueError("k must be at least 1")
