@@ -9,12 +9,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN python -m venv "$VIRTUAL_ENV"
+COPY requirements.txt ./requirements.txt
 
-COPY requirements-evaluation.txt ./requirements-evaluation.txt
-
-# Use CPU-only PyTorch for the local embedding model; no GPU runtime is required.
+# The default local embedding/reranking models use sentence-transformers on CPU.
 RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch
-RUN pip install --no-cache-dir -r requirements-evaluation.txt
+RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 

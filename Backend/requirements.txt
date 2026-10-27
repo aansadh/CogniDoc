@@ -4,36 +4,27 @@ pydantic-settings
 python-dotenv
 uvicorn
 fastapi-cors
-# langchain dependencies
+
+# RAG workflow, direct model APIs, and local configurable embedding/reranking.
+langgraph
 sentence-transformers
-aiofiles
-langchain
-langchain-core
-langchain-community
 openai
-chromadb
+httpx
 tiktoken
 pymupdf
-langchain-huggingface
-langchain-openai
-langchain-chroma
-# web-scraping dependencies
+
+# Web ingestion.
 requests
 beautifulsoup4
 readability-lxml
 selenium
-# additional dependencies for Clerk integration
+
+# Existing authentication and MongoDB metadata persistence.
 clerk-backend-api
 clerk-sdk
 python-jose[cryptography]
-httpx
-# deps for handling db operations
 pymongo
-psycopg[binary]
+
+# PostgreSQL RAG index: vectors and BM25.
+psycopg[binary,pool]
 pgvector
-
-
-# virtual environment: python -m venv venv
-# activate venv: .\venv\Scripts\Activate.ps1
-# install requirements: pip install -r requirements.txt
-# run server: uvicorn server:app --reload

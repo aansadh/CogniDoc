@@ -14,12 +14,14 @@ import time
 from pathlib import Path
 
 import psycopg
-from langchain_core.documents import Document
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pgvector.psycopg import register_vector
 
-from rag.evaluation import retrieval_metrics
+from evaluation.metrics import retrieval_metrics
+from rag.domain.models import CanonicalDocument
+from rag.embeddings.providers import SentenceTransformerEmbedder
+from rag.ingestion.adapters.text import PlainTextAdapter
+from rag.ingestion.adapters.web import WebPageAdapter
+from rag.ingestion.chunking import StructureAwareChunker
 from web_extraction.web_scraper import WebScraper
 
 SOURCE_URL = "https://docs.langchain.com/langsmith/evaluate-rag-tutorial"
@@ -37,24 +39,32 @@ def _chunk_reference(index: int, text: str) -> str:
 
 
 def _load_source_chunks() -> tuple[str, str, list[dict]]:
-    content = WebScraper(SOURCE_URL).scrape()
+    scraper = WebScraper(SOURCE_URL)
+    content = scraper.scrape()
     if not content.strip():
         raise RuntimeError(f"The scraper returned no content for {SOURCE_URL}")
 
     source_digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
-    source_document = Document(
-        page_content=content,
-        metadata={"source": SOURCE_URL, "source_type": "webpage"},
+    blocks = WebPageAdapter._extract_blocks(scraper.html_content or "", SOURCE_URL)
+    if not blocks:
+        blocks = list(PlainTextAdapter().load(content, document_id="tutorial", source_name="tutorial").blocks)
+    document = CanonicalDocument(
+        document_id="tutorial",
+        source_name="tutorial",
+        source_uri=SOURCE_URL,
+        source_type="web",
+        blocks=tuple(blocks),
     )
-    # Match the current application's splitter settings without importing its
-    # Chroma store and reranker dependencies into this isolated evaluation image.
-    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)
-    chunks = splitter.split_documents([source_document])
+    chunks = StructureAwareChunker(max_chars=1000, overlap_chars=100).chunk(
+        document,
+        session_id="evaluation",
+        file_id="tutorial",
+    )
     records = [
         {
-            "chunk_id": _chunk_reference(index, chunk.page_content),
+            "chunk_id": _chunk_reference(index, chunk.text),
             "chunk_index": index,
-            "content": chunk.page_content,
+            "content": chunk.text,
         }
         for index, chunk in enumerate(chunks)
     ]
@@ -80,7 +90,7 @@ def _load_dataset(path: Path, source_digest: str) -> list[dict]:
 
 
 def _prepare_index(records: list[dict], database_url: str) -> None:
-    embedding_model = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL_NAME)
+    embedding_model = SentenceTransformerEmbedder(EMBEDDING_MODEL_NAME)
     embeddings = embedding_model.embed_documents([record["content"] for record in records])
 
     with psycopg.connect(database_url) as connection:
@@ -130,6 +140,18 @@ def _score_rankings(ranked_results: list[list[str]], relevant_results: list[set[
 
 def evaluate(dataset_path: Path, database_url: str, k: int, source_digest: str, records: list[dict]) -> dict:
     cases = _load_dataset(dataset_path, source_digest)
+    available_chunk_ids = {record["chunk_id"] for record in records}
+    stale_labels = sorted({
+        chunk_id
+        for case in cases
+        for chunk_id in case["relevant_chunk_ids"]
+        if chunk_id not in available_chunk_ids
+    })
+    if stale_labels:
+        raise ValueError(
+            "The gold labels refer to chunks from a previous chunking strategy. "
+            "Use --list-chunks and relabel before evaluating this pipeline."
+        )
     known_chunk_ids = {record["chunk_id"] for record in records}
     for case in cases:
         missing_ids = set(case["relevant_chunk_ids"]) - known_chunk_ids

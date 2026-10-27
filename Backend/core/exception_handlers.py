@@ -6,7 +6,6 @@ import logging
 from fastapi import Request, status
 from fastapi.responses import JSONResponse
 from exceptions import *
-from rag.exceptions import *
 
 logger = logging.getLogger(__name__)
 
@@ -38,24 +37,6 @@ async def resource_not_found_exception_handler(request: Request, exc: ResourceNo
     """
     detail = f"The requested resource was not found: {_get_root_cause_detail(exc)}"
     logger.info(f"Client Error: Resource Not Found ({request.method} {request.url}): {str(exc)}", exc_info=True)
-    return JSONResponse(
-        status_code=status.HTTP_404_NOT_FOUND,
-        content={"detail": detail},
-    )
-
-async def context_not_found_error_handler(request: Request, exc: ContextNotFoundError):
-    """
-    Handles ContextNotFoundError exceptions.
-
-    Args:
-        request (Request): The incoming HTTP request.
-        exc (ContextNotFoundError): The exception instance.
-
-    Returns:
-        JSONResponse: The response with error details.
-    """
-    detail = f"The requested context was not found: {_get_root_cause_detail(exc)}"
-    logger.info(f"Client Error: Context Not Found ({request.method} {request.url}): {exc}", exc_info=True)
     return JSONResponse(
         status_code=status.HTTP_404_NOT_FOUND,
         content={"detail": detail},
@@ -137,60 +118,6 @@ async def file_storage_error_handler(request: Request, exc: FileStorageError):
         content={"detail": detail},
     )
 
-async def vectorstore_init_error_handler(request: Request, exc: VectorstoreInitError):
-    """
-    Handles VectorstoreInitError exceptions.
-
-    Args:
-        request (Request): The incoming HTTP request.
-        exc (VectorstoreInitError): The exception instance.
-
-    Returns:
-        JSONResponse: The response with error details.
-    """
-    detail = f"Vectorstore initialization failed: {_get_root_cause_detail(exc)}. This is a server configuration issue."
-    logger.error(f"Server Error: Vectorstore Initialization ({request.method} {request.url}): {exc}", exc_info=True)
-    return JSONResponse(
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={"detail": detail},
-    )
-
-async def document_processing_error_handler(request: Request, exc: DocumentProcessingError):
-    """
-    Handles DocumentProcessingError exceptions.
-
-    Args:
-        request (Request): The incoming HTTP request.
-        exc (DocumentProcessingError): The exception instance.
-
-    Returns:
-        JSONResponse: The response with error details.
-    """
-    detail = f"Document processing failed: {_get_root_cause_detail(exc)}. Please check the content format."
-    logger.error(f"Server Error: Document Processing ({request.method} {request.url}): {exc}", exc_info=True)
-    return JSONResponse(
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={"detail": detail},
-    )
-
-async def query_processing_error_handler(request: Request, exc: QueryProcessingError):
-    """
-    Handles QueryProcessingError exceptions.
-
-    Args:
-        request (Request): The incoming HTTP request.
-        exc (QueryProcessingError): The exception instance.
-
-    Returns:
-        JSONResponse: The response with error details.
-    """
-    detail = f"Failed to process query: {_get_root_cause_detail(exc)}. Please try again."
-    logger.error(f"Server Error: Query Processing ({request.method} {request.url}): {exc}", exc_info=True)
-    return JSONResponse(
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={"detail": detail},
-    )
-
 # Generic handlers for broader categories (caught if no more specific handler matches)
 async def file_operation_error_handler(request: Request, exc: FileOperationError):
     """
@@ -246,24 +173,6 @@ async def file_service_error_handler(request: Request, exc: FileServiceError):
         content={"detail": detail},
     )
 
-async def vectorstore_error_handler(request: Request, exc: VectorstoreError):
-    """
-    Handles VectorstoreError exceptions.
-
-    Args:
-        request (Request): The incoming HTTP request.
-        exc (VectorstoreError): The exception instance.
-
-    Returns:
-        JSONResponse: The response with error details.
-    """
-    detail = f"A generic vectorstore error occurred: {_get_root_cause_detail(exc)}. This indicates an issue with the vector storage system."
-    logger.error(f"Server Error: Vectorstore Generic ({request.method} {request.url}): {exc}", exc_info=True)
-    return JSONResponse(
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={"detail": detail},
-    )
-
 # The ultimate catch-all for your custom BaseError hierarchy
 async def base_error_handler(request: Request, exc: BaseError):
     """
@@ -304,20 +213,15 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 EXCEPTION_HANDLERS = [
     (ResourceNotFoundError, resource_not_found_exception_handler),
-    (ContextNotFoundError, context_not_found_error_handler),
     (ValueError, value_error_handler), 
 
     (EnvironmentError, environment_error_handler),
     (DatabaseOperationError, database_operation_error_handler),
     (FileStorageError, file_storage_error_handler),
-    (VectorstoreInitError, vectorstore_init_error_handler),
-    (DocumentProcessingError, document_processing_error_handler),
-    (QueryProcessingError, query_processing_error_handler),
 
     (FileOperationError, file_operation_error_handler),
     (RepositoryError, repository_error_handler), 
     (FileServiceError, file_service_error_handler),
-    (VectorstoreError, vectorstore_error_handler), 
     (BaseError, base_error_handler),
     (Exception, unhandled_exception_handler),
 ]

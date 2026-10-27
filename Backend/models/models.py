@@ -23,14 +23,16 @@ def validate_not_empty(value: str, field_name: str = "Field") -> str:
         raise ValueError(f"{field_name} cannot be empty.")
     return value
 
-class QueryModel(BaseModel):
-    """
-    Represents a query model for user input.
+class ChatHistoryTurnModel(BaseModel):
+    role: str = Field(..., pattern="^(user|assistant)$")
+    content: str = Field(..., min_length=1)
 
-    Attributes:
-        query (str): The query string provided by the user.
-    """
+
+class QueryModel(BaseModel):
+    """Question plus optional recent turns for bounded conversational context."""
+
     query: str = Field(..., min_length=2)
+    chat_history: list[ChatHistoryTurnModel] = Field(default_factory=list)
 
 class TextModel(BaseModel):
     """

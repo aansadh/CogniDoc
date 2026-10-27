@@ -7,7 +7,6 @@ Suspected to be a blocking operation due too use of Request in WebScraper.
 from fastapi import APIRouter, HTTPException, Depends
 from models.models import ScrapeUrlModel
 from core.dependencies import validate_session, get_file_services
-from web_extraction.web_scraper import WebScraper
 from utils.logger import log_duration
 from services.file_services import FileServices
 import logging
@@ -31,18 +30,7 @@ async def scrape_url(
 
     try:
         logger.info(f"Starting web scraping for URL: {url.url}")
-        content = WebScraper(url.url).scrape()
-        if not content:
-            logger.warning(f"No content found to scrape from URL: {url.url}")
-            raise HTTPException(status_code=404, detail=f"No content found to scrape from URL: {url.url}")
-
-        file_name = f"{url.url.strip()}-scr.txt"
-
-        file_id = await file_services.process_content_upload(
-            session_id=session_id,
-            content=content.strip(),
-            file_name=file_name,
-        )
+        file_id, file_name = await file_services.process_web_upload(session_id, url.url)
 
         logger.info(f"Content scraped and processed successfully: file_id={file_id}, session_id={session_id}")
         return {
@@ -50,7 +38,7 @@ async def scrape_url(
             "file_id": file_id,
             "session_id": session_id,
             "file_name": file_name,
-            "preview": f"{content[:200]}..."
+            "preview": "Web source indexed successfully."
         }
     except Exception as e:
         logger.error(f"Failed to scrape URL: {e}", exc_info=True)

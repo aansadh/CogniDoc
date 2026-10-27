@@ -1,8 +1,5 @@
-# Only dependencies needed to reproduce current chunking, embeddings, and PG retrieval.
+# Isolated dependencies for the historical PostgreSQL retrieval benchmark.
 sentence-transformers
-langchain-core
-langchain-text-splitters
-langchain-huggingface
 requests
 beautifulsoup4
 readability-lxml

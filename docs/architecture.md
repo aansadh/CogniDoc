@@ -1,52 +1,52 @@
 # CogniDoc architecture
 
-## Current system
+## Application boundary
 
-CogniDoc is a FastAPI backend. Its UI is a separate repository at `query-smart-docs-ui`.
+CogniDoc is a Python/FastAPI backend. Its UI remains in the separate `query-smart-docs-ui` repository. This branch replaces the backend RAG path while keeping MongoDB as the owner of existing user, session, and file metadata.
 
-```text
-Client
-  -> FastAPI routes and auth/session middleware
-  -> ingestion services
-       -> PDF loader or web scraper
-       -> text splitter
-       -> embedding provider
-       -> persistent Chroma collection
-  -> query route
-       -> dense Chroma search (optional local reranker)
-       -> Hugging Face compatible chat endpoint
-  -> MongoDB for user/session/file metadata
-```
-
-The current source uses LangChain integrations for document objects, splitting, embeddings, Chroma, and PDF loading. Defaults are configured in `Backend/core/config.py`. The active embedding default is `intfloat/e5-small-v2`; generation defaults to `microsoft/phi-4` through the configured Hugging Face compatible endpoint. The API remains the application boundary; the UI repository is not part of this RAG redesign. Supporting infrastructure for development and evaluation must run in Docker rather than host-installed database applications.
-
-## Proposed direction
-
-The approved module layout and graph flow are in `docs/rag-redesign-lld.md`. In brief:
-
-- Represent documents, blocks, chunks, search hits, citations, and answers with explicit application-owned types.
-- Keep ingestion adapters separate from normalization and chunking so new source types can be added without coupling them to retrieval.
-- Put dense retrieval, lexical retrieval, ranking fusion, optional reranking, and context selection behind small interfaces.
-- Use LangGraph for an explicit, bounded query workflow with typed state and observable nodes.
-- Keep generation providers behind an adapter. Do not place provider SDK objects in graph state.
-- Preserve per-session authorization and source locators in every retrieval channel.
-- Use classes for stateful components and dependency/lifecycle boundaries; prefer simple functions for pure transformations and scoring.
-- Migrate the RAG index toward PostgreSQL with `pgvector` plus `pg_textsearch`; keep MongoDB for current account/session/file metadata during this redesign.
-
-The user approved the direction and clarified the object-oriented and Docker constraints. PostgreSQL is the only planned RAG index; the Chroma-versus-PostgreSQL comparison and staged rollout are recorded in the LLD and ADR.
-
-## Data flow and boundaries
-
-Ingestion should preserve source metadata through every step:
+## RAG ingestion
 
 ```text
-source adapter -> canonical document/blocks -> normalize -> structure-aware chunks
-              -> embedding -> vector index
-              -> lexical indexing (planned)
+PDF / text / web adapter
+  -> canonical document blocks
+  -> paragraph and heading-aware chunks with source locations
+  -> configured embedding adapter
+  -> PostgreSQL chunk rows
+       ├─ pgvector index for dense retrieval
+       └─ pg_textsearch BM25 index over heading + content
 ```
 
-At query time, both retrieval channels must use the same session scope and stable chunk identifiers. Fusion keeps original channel ranks for inspection. Context selection applies a token budget and retains source locators so validated answer citations point back to evidence. PostgreSQL storage migration is evaluated independently from BM25 to avoid conflating retrieval quality changes with a database change.
+`SourceAdapterRegistry` decouples source extraction from chunking and indexing. PDF, plain text, and web adapters are implemented first. New formats can return the same `CanonicalDocument` and `ContentBlock` types without changing retrieval. Chunk IDs are hashes of document identity, text, heading, and source locations; list position is metadata only.
 
-## Current evaluation limitation
+## RAG query
 
-The existing retrieval evaluator is page-oriented and depends on a populated Chroma index plus the embedding stack. It is not suitable for the selected PostgreSQL target or page-less webpage source. The new harness needs stable chunk-level references. PostgreSQL runs in Docker and has both required extensions; no retrieval baseline has been run yet. See `docs/run-log.md`.
+```text
+Session-scoped question + recent turns
+  -> LangGraph query workflow
+  -> dense and BM25 search in parallel with the same session filter
+  -> reciprocal-rank fusion
+  -> optional cross-encoder reranking
+  -> token-budgeted evidence + recent conversational history
+  -> OpenAI-compatible chat endpoint
+  -> validated structured answer and citations (one repair attempt, then abstain)
+```
+
+`RagQueryService` reloads recent session turns from PostgreSQL. The context budget keeps evidence for the current question first, then newest history, and reserves output tokens. Older turns may be dropped; they are not summarized. Estimated prompt tokens, configured capacity, dropped turn/chunk counts, provider token usage, and stage timings are returned as `context_usage` metadata. Source history is conversational context only and cannot support citations.
+
+The answer format contains `answer`, `citations`, and `insufficient_evidence`. Each citation must identify a retrieved chunk and include a verbatim quote from it. The API preserves the UI-facing `response`, `sources`, and `citations` keys and adds abstention/context metadata.
+
+## Persistence and model profiles
+
+PostgreSQL is the only RAG index. It stores chunks, source metadata, vectors, and BM25-searchable text. MongoDB still stores account/session/file records. Session scope is applied inside both SQL retrieval paths and on deletion.
+
+The active embedding profile records provider, model, dimensions, and preprocessing. Startup refuses to query a populated index with a different profile; rebuild/re-embedding is required before changing incompatible models. PostgreSQL, MongoDB, and their extensions run through Docker Compose. The API can run in the activated Python virtual environment.
+
+## Models and runtime
+
+The initial local embedding default remains `intfloat/e5-small-v2`, with `query:` and `passage:` prefixes and normalized vectors. An OpenAI-compatible embedding endpoint is also supported. Chat generation uses a configurable OpenAI-compatible URL, API key, and model; this includes compatible hosted endpoints and Ollama. The cross-encoder reranker can be disabled or switched by configuration. Local Sentence Transformers embedding/reranking uses CPU PyTorch; remote embedding providers avoid loading those local models at runtime.
+
+## Migration and current limits
+
+There is no automatic import from `chroma_db`. Re-upload source documents to index them in PostgreSQL; MongoDB file metadata cannot reconstruct missing source content. This branch’s implementation has not yet been run against the live API or a fresh PostgreSQL migration. The historical five-question retrieval figures in `docs/run-log.md` predate the new chunker and pipeline and are not its baseline.
+
+See `docs/rag-redesign-lld.md` for contracts and decisions, `docs/plan.md` for the implementation stages, and `docs/quickstart.md` for setup.

@@ -1,7 +1,7 @@
 import unittest
 from math import log2
 
-from rag.evaluation import retrieval_metrics
+from evaluation.metrics import retrieval_metrics
 
 
 class RetrievalMetricsTests(unittest.TestCase):

@@ -6,9 +6,8 @@ It includes route registration, middleware setup, exception handling, and applic
 from fastapi import FastAPI
 from dotenv import load_dotenv
 import os
-from fastapi.concurrency import run_in_threadpool
 from routes import ingest, query, web_routes, session, token, file
-from core.dependencies import init_vectorstore_sync, init_mongodb_async, bearer_scheme, get_session_id_header
+from core.dependencies import init_rag_async, init_mongodb_async, bearer_scheme, get_session_id_header
 from core.auth import clerk_only
 from contextlib import asynccontextmanager
 from middlewares.auth_middleware import AuthMiddleware
@@ -43,15 +42,19 @@ async def lifespan(app: FastAPI):
         os.makedirs("data", exist_ok=True)
         app.state.settings = settings
         await init_mongodb_async(app)
-        await run_in_threadpool(init_vectorstore_sync, app)
+        await init_rag_async(app)
         yield
     except Exception as e:
         logging.critical(f"Fatal error during application startup: {e}", exc_info=True)
+        raise
     finally:
         logging.info("Application lifespan context exiting...")
         if hasattr(app.state, 'mongo_client'):
             logging.info("Closing MongoDB connection...")
             await app.state.mongo_client.close()
+        if hasattr(app.state, 'rag'):
+            logging.info("Closing RAG PostgreSQL pool...")
+            await app.state.rag.close()
 
 app = FastAPI(
     lifespan=lifespan,

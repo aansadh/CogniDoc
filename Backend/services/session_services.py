@@ -1,13 +1,11 @@
 """
 This module provides services for managing user sessions, including creation and deletion.
-It interacts with the database, vectorstore, and file repository to ensure session data is handled efficiently.
+It coordinates MongoDB session/file metadata and PostgreSQL RAG data for each session.
 """
 
-from langchain_chroma import Chroma
 from models.db_models import SessionModel
 from repositories.session_repository import SessionRepository
 from exceptions import SessionServiceError
-from rag.vectorstore_repository import VectorstoreRepository
 from repositories.file_repository import FileRepository
 import logging
 
@@ -18,18 +16,17 @@ class SessionServices:
     Provides services for managing user sessions, including creation and deletion.
     """
 
-    def __init__(self, vectorstore: Chroma, db):
+    def __init__(self, ingestion, db):
         """
         Initializes the SessionServices instance.
 
         Args:
-            vectorstore (Chroma): The vectorstore instance for document storage.
+            ingestion: The application RAG ingestion service.
             db: The database connection instance.
         """
-        self.vectorstore = vectorstore
+        self.ingestion = ingestion
         self.db = db
         self.session_repository = SessionRepository(self.db)
-        self.vectorstore_repository = VectorstoreRepository(self.vectorstore)
         self.file_repository = FileRepository(self.db)
 
     async def create_session(self, user_id: str, session_name: str) -> str:
@@ -71,8 +68,8 @@ class SessionServices:
         """
         logger.debug(f"Deleting session: session_id={session_id}")
         try:
-            await self.vectorstore_repository.delete_doc_async({"session_id": session_id})
-            logger.info(f"Vectorstore entries deleted for session_id={session_id}")
+            await self.ingestion.delete_session(session_id=session_id)
+            logger.info(f"RAG chunks deleted for session_id={session_id}")
 
             await self.file_repository.delete_file_metadata(session_id=session_id)
             logger.info(f"File metadata deleted for session_id={session_id}")

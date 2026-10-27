@@ -65,5 +65,3 @@ class DatabaseOperationError(RepositoryError):
     """
     pass
 
-# Note: For vectorstore-related exceptions, refer to `rag.exceptions` module.
-

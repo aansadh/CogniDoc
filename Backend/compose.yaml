@@ -35,7 +35,7 @@ services:
     profiles: ["evaluation"]
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.evaluation
     environment:
       MONGODB_URI: mongodb://mongo:27017
       MONGODB_DB: cognidoc_eval

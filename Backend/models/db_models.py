@@ -19,24 +19,6 @@ class FileModel(BaseModel):
 
     modelConfig: ClassVar[dict] = {"validate_by_name": True}
 
-class VectorstoreModel(BaseModel):
-    """
-    Represents the metadata schema for vectorstore entries in the database.
-
-    Attributes:
-        file_id (str): Identifier for the file associated with the vectorstore.
-        file_name (str): Name of the file associated with the vectorstore.
-        session_id (str): Identifier for the session that owns the vectorstore.
-        created_at (datetime): Timestamp indicating when the vectorstore entry was created.
-
-    Note:
-        This model is associated with Chroma vectorstore and is used solely for metadata storage.
-    """
-    file_id: str = Field(..., description="ID of the file associated with the vectorstore")
-    file_name: str = Field(..., description="Name of the file associated with the vectorstore")
-    session_id: str = Field(..., description="ID of the session that owns the vectorstore")
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), description="Timestamp of vectorstore creation")
-
 class SessionModel(BaseModel):
     """
     Represents a user session stored in the database.
@@ -57,4 +39,4 @@ class SessionModel(BaseModel):
     created_at: datetime = Field(default_factory= lambda: datetime.now(timezone.utc), description="Timestamp of session creation")
 
     modelConfig: ClassVar[dict] = {"validate_by_name": True}
-    
+

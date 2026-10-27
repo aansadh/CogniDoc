@@ -2,11 +2,8 @@
 Service layer for handling file-related operations in the Smart PDF QA API application.
 """
 
-from langchain_chroma import Chroma
 from repositories.file_repository import FileRepository
-from rag.vectorstore_repository import VectorstoreRepository
-from repositories.file_storage_repository import FileStorageRepository
-from models.db_models import FileModel, VectorstoreModel
+from models.db_models import FileModel
 from exceptions import FileServiceError, ResourceNotFoundError
 import logging
 
@@ -14,21 +11,20 @@ logger = logging.getLogger(__name__)
 
 class FileServices:
     """
-    Provides services for file and content operations, including upload, deletion, and vectorstore interactions.
+    Provides services for file metadata and RAG ingestion/deletion operations.
     """
 
-    def __init__(self, vectorstore: Chroma, db):
+    def __init__(self, ingestion, db):
         """
         Initializes the FileServices instance.
 
         Args:
-            vectorstore (Chroma): The vectorstore instance for document storage.
+            ingestion: The application RAG ingestion service.
             db: The database connection instance.
         """
-        self.vectorstore = vectorstore
+        self.ingestion = ingestion
         self.db = db
         self.file_repository = FileRepository(self.db)
-        self.vectorstore_repository = VectorstoreRepository(self.vectorstore)
 
     async def process_file_upload(
         self,
@@ -37,36 +33,28 @@ class FileServices:
         file_name: str,
     ):
         logger.debug(f"Processing file upload: session_id={session_id}, file_name={file_name}")
-        file_path = None
+        file_id = None
         try:
             file_doc = FileModel(file_name=file_name, session_id=session_id)
             file_id = await self.file_repository.add_file_metadata(file_doc)
 
             logger.info(f"File metadata added successfully: file_id={file_id}")
 
-            _, file_path = await FileStorageRepository.create_and_write_file_async(
-                content, str(file_id)
-            )
-
-            logger.info(f"File written to storage: file_path={file_path}")
-
-            file_metadata = VectorstoreModel(
+            await self.ingestion.ingest(
+                "pdf",
+                content,
+                document_id=file_id,
                 file_id=file_id,
-                file_name=file_name,
                 session_id=session_id,
-            )
-            await self.vectorstore_repository.add_pdf_async(
-                file_path, file_metadata.model_dump(exclude_unset=True)
+                source_name=file_name,
             )
 
-            logger.info(f"File added to vectorstore: file_id={file_id}")
+            logger.info(f"File chunks indexed in PostgreSQL: file_id={file_id}")
             return file_id
         except Exception as e:
             logger.error(f"Error during file upload processing: {e}", exc_info=True)
             await self._rollback_add_file_metadata(session_id, file_id)
             raise FileServiceError(f"Failed to process file upload: {file_name}:  {e}")
-        finally:
-            self._cleanup_file(file_path)
 
     async def process_content_upload(
         self,
@@ -86,16 +74,16 @@ class FileServices:
 
             logger.info(f"File metadata added successfully: file_id={file_id}")
 
-            file_metadata = VectorstoreModel(
+            await self.ingestion.ingest(
+                "text",
+                content.strip(),
+                document_id=file_id,
                 file_id=file_id,
-                file_name=file_name,
                 session_id=session_id,
-            )
-            await self.vectorstore_repository.add_content_async(
-                content.strip(), file_metadata.model_dump(exclude_unset=True)
+                source_name=file_name,
             )
 
-            logger.info(f"Content added to vectorstore: file_id={file_id}")
+            logger.info(f"Content chunks indexed in PostgreSQL: file_id={file_id}")
             return file_id
         except Exception as e:
             logger.error(f"Error during content upload processing: {e}", exc_info=True)
@@ -104,16 +92,33 @@ class FileServices:
                 f"Failed to process content upload: {file_name}: {e}"
             )
 
+    async def process_web_upload(self, session_id: str, url: str):
+        file_name = f"{url.strip()}-scr.txt"
+        file_id = None
+        try:
+            file_id = await self.file_repository.add_file_metadata(
+                FileModel(file_name=file_name, session_id=session_id)
+            )
+            await self.ingestion.ingest(
+                "web",
+                url.strip(),
+                document_id=file_id,
+                file_id=file_id,
+                session_id=session_id,
+                source_name=file_name,
+            )
+            return file_id, file_name
+        except Exception as exc:
+            await self._rollback_add_file_metadata(session_id, file_id)
+            raise FileServiceError(f"Failed to process web source {url}: {exc}") from exc
+
     async def process_file_deletion(
         self, session_id: str, file_id: str = None
     ):
         logger.debug(f"Processing file deletion: session_id={session_id}, file_id={file_id}")
         try:
-            filter_criteria = {"$and": [{"file_id": file_id}, {"session_id": session_id}]}
-            await self.vectorstore_repository.delete_doc_async(
-                filter_criteria=filter_criteria
-            )
-            logger.info(f"Vectorstore entry deleted: file_id={file_id}")
+            await self.ingestion.delete_document(session_id=session_id, file_id=file_id)
+            logger.info(f"RAG chunks deleted: file_id={file_id}")
 
             await self.file_repository.delete_file_metadata(session_id, file_id)
             logger.info(f"File metadata deleted: file_id={file_id}")
@@ -137,12 +142,3 @@ class FileServices:
                     f"Failed to roll back file metadata for session {session_id} and file {file_id}: {e}",
                     exc_info=True,
                 )
-
-    @staticmethod
-    def _cleanup_file(file_path: str):
-        logger.debug(f"Cleaning up file: file_path={file_path}")
-        try:
-            FileStorageRepository.delete_file(file_path)
-            logger.info(f"File cleanup successful: file_path={file_path}")
-        except Exception as e:
-            logger.error(f"Failed to clean up temporary file: {e}", exc_info=True)
