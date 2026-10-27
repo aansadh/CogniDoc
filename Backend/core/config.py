@@ -43,11 +43,24 @@ class Settings(BaseSettings):
     hf_chat_model: str = "microsoft/phi-4"
     hf_inference_timeout_seconds: float = 60.0
 
-    rag_retrieval_k: int = 20
-    rag_final_k: int = 5
-    rag_relevance_threshold: float = 0.3
-    rag_reranker_enabled: bool = True
+    rag_postgres_dsn: Optional[str] = None
+    rag_postgres_pool_min_size: int = 1
+    rag_postgres_pool_max_size: int = 10
+    embedding_api_key: Optional[str] = None
+    embedding_api_base_url: Optional[str] = None
+    embedding_dimension: Optional[int] = 384
+    rag_chunk_max_chars: int = 1200
+    rag_chunk_overlap_chars: int = 120
+    rag_dense_candidate_k: int = 20
+    rag_bm25_candidate_k: int = 20
+    rag_rrf_constant: int = 60
+    rag_context_window_tokens: int = 8192
+    rag_answer_reserve_tokens: int = 1200
+    rag_history_max_turns: int = 8
+    rag_reranker_batch_size: int = 16
     rag_reranker_model: str = "cross-encoder/ms-marco-MiniLM-L6-v2"
+    rag_reranker_enabled: bool = True
+    rag_final_k: int = 5
 
     mongodb_uri: str
     mongodb_db: str
