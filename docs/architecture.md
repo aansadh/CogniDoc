@@ -18,11 +18,11 @@ Client
   -> MongoDB for user/session/file metadata
 ```
 
-The current source uses LangChain integrations for document objects, splitting, embeddings, Chroma, and PDF loading. Defaults are configured in `Backend/core/config.py`. The active embedding default is `intfloat/e5-small-v2`; generation defaults to `microsoft/phi-4` through the configured Hugging Face compatible endpoint. The API remains the application boundary; the UI repository is not part of this RAG redesign.
+The current source uses LangChain integrations for document objects, splitting, embeddings, Chroma, and PDF loading. Defaults are configured in `Backend/core/config.py`. The active embedding default is `intfloat/e5-small-v2`; generation defaults to `microsoft/phi-4` through the configured Hugging Face compatible endpoint. The API remains the application boundary; the UI repository is not part of this RAG redesign. Supporting infrastructure for development and evaluation must run in Docker rather than host-installed database applications.
 
 ## Proposed direction
 
-The detailed proposed module layout and graph flow are in `docs/rag-redesign-lld.md`. In brief:
+The approved module layout and graph flow are in `docs/rag-redesign-lld.md`. In brief:
 
 - Represent documents, blocks, chunks, search hits, citations, and answers with explicit application-owned types.
 - Keep ingestion adapters separate from normalization and chunking so new source types can be added without coupling them to retrieval.
@@ -30,8 +30,10 @@ The detailed proposed module layout and graph flow are in `docs/rag-redesign-lld
 - Use LangGraph for an explicit, bounded query workflow with typed state and observable nodes.
 - Keep generation providers behind an adapter. Do not place provider SDK objects in graph state.
 - Preserve per-session authorization and source locators in every retrieval channel.
+- Use classes for stateful components and dependency/lifecycle boundaries; prefer simple functions for pure transformations and scoring.
+- Migrate the RAG index toward PostgreSQL with `pgvector` plus `pg_textsearch`; keep MongoDB for current account/session/file metadata during this redesign.
 
-The LLD is pending user approval. It is a proposal, not an implementation contract yet.
+The user approved the direction and clarified the object-oriented and Docker constraints. The Chroma-versus-PostgreSQL comparison and staged migration recommendation are recorded in the LLD.
 
 ## Data flow and boundaries
 
@@ -43,7 +45,7 @@ source adapter -> canonical document/blocks -> normalize -> structure-aware chun
               -> lexical indexing (planned)
 ```
 
-At query time, both retrieval channels must use the same session scope and stable chunk identifiers. Fusion keeps original channel ranks for inspection. Context selection applies a token budget and retains source locators so validated answer citations point back to evidence.
+At query time, both retrieval channels must use the same session scope and stable chunk identifiers. Fusion keeps original channel ranks for inspection. Context selection applies a token budget and retains source locators so validated answer citations point back to evidence. PostgreSQL storage migration is evaluated independently from BM25 to avoid conflating retrieval quality changes with a database change.
 
 ## Current evaluation limitation
 
