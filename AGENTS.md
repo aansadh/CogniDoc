@@ -12,6 +12,7 @@
 - Keep each change narrow and reviewable; do not combine unrelated RAG stages in one change.
 - For RAG work, use the approved low-level design in `docs/rag-redesign-lld.md`. Do not implement retrieval changes until the user approves that design.
 - Use object-oriented design for stateful services, repositories, provider adapters, and lifecycle boundaries where it improves clarity. Keep pure transformations and ranking algorithms simple and directly testable.
+- Apply design patterns only where they solve a real boundary or lifecycle problem; prefer dependency injection and small repository/provider adapters over static globals, and avoid unnecessary pattern layers.
 - Use Docker for database and infrastructure services; do not assume host-installed database applications are available.
 - Do not add model, provider, dependency, database, or external-service requirements without explaining the trade-offs and getting approval where required.
 - Keep evaluation data and indexes isolated from application data. Report when a baseline cannot be run; do not replace it with a different algorithm and label it as the application baseline.

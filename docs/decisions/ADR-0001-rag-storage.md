@@ -23,11 +23,10 @@ This choice fits the intended hybrid retrieval more closely than Chroma because 
 
 ## Rollout sequence
 
-1. Record the current dense-only Chroma baseline using an isolated Docker-based evaluation environment.
-2. Add the PostgreSQL service/extension in Docker and migrate only the dense retrieval adapter and chunk records.
-3. Compare PostgreSQL dense results against the Chroma baseline using identical chunks, embeddings, and queries.
-4. Add BM25 using `pg_textsearch`, then combine dense and lexical ranks with RRF and compare against the PostgreSQL dense-only baseline.
-5. Keep Chroma support only as long as it is needed for the comparison or a rollback path; remove it in a separate reviewed change after parity and migration behavior are demonstrated.
+1. Build an isolated Docker PostgreSQL evaluation database and record dense-only retrieval using the current E5 model and chunker.
+2. Implement the production PostgreSQL dense adapter and compare it with the evaluation baseline using identical chunks, embeddings, and queries.
+3. Add BM25 using `pg_textsearch`, then combine dense and lexical ranks with RRF and compare against the PostgreSQL dense-only baseline.
+4. Do not maintain a parallel Chroma store; PostgreSQL is the only planned RAG index.
 
 ## Consequences and risks
 

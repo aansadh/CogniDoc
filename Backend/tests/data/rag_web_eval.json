@@ -1,0 +1,47 @@
+{
+  "source_url": "https://docs.langchain.com/langsmith/evaluate-rag-tutorial",
+  "source_sha256": "75915daf53c9ac45c0ae2e6bddc8ec6566a653e3b359bc6e0aaeabf3fa3e6f88",
+  "cases": [
+    {
+      "id": "evaluation-workflow",
+      "query": "What are the three main steps in a typical RAG evaluation workflow?",
+      "relevant_chunk_ids": [
+        "tutorial:0000:531342006aabf134",
+        "tutorial:0001:4c2f990ed110e542"
+      ]
+    },
+    {
+      "id": "dataset-examples",
+      "query": "Which example questions and reference answers does the tutorial use in its evaluation dataset?",
+      "relevant_chunk_ids": [
+        "tutorial:0009:e96bd7a41fccc6f5",
+        "tutorial:0034:6721304aef70d899"
+      ]
+    },
+    {
+      "id": "groundedness-evaluator",
+      "query": "How does the groundedness evaluator decide whether an answer is supported by retrieved documents?",
+      "relevant_chunk_ids": [
+        "tutorial:0021:0a87d3c4df8d826c",
+        "tutorial:0022:120c8c0d7ac9794c"
+      ]
+    },
+    {
+      "id": "retrieval-relevance-evaluator",
+      "query": "What criteria does the retrieval relevance evaluator use to score retrieved facts against a question?",
+      "relevant_chunk_ids": [
+        "tutorial:0025:0dc07708de16ee71",
+        "tutorial:0026:3a6e4f06385a5ac6",
+        "tutorial:0027:57e242f55dcdfa25"
+      ]
+    },
+    {
+      "id": "consolidated-index-setup",
+      "query": "In the consolidated example, how are webpages selected, split into chunks, and indexed for retrieval?",
+      "relevant_chunk_ids": [
+        "tutorial:0031:3be8660c09d6f3ae",
+        "tutorial:0032:fca930a86acf5f5e"
+      ]
+    }
+  ]
+}

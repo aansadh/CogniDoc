@@ -33,7 +33,7 @@ The approved module layout and graph flow are in `docs/rag-redesign-lld.md`. In 
 - Use classes for stateful components and dependency/lifecycle boundaries; prefer simple functions for pure transformations and scoring.
 - Migrate the RAG index toward PostgreSQL with `pgvector` plus `pg_textsearch`; keep MongoDB for current account/session/file metadata during this redesign.
 
-The user approved the direction and clarified the object-oriented and Docker constraints. The Chroma-versus-PostgreSQL comparison and staged migration recommendation are recorded in the LLD.
+The user approved the direction and clarified the object-oriented and Docker constraints. PostgreSQL is the only planned RAG index; the Chroma-versus-PostgreSQL comparison and staged rollout are recorded in the LLD and ADR.
 
 ## Data flow and boundaries
 
@@ -49,4 +49,4 @@ At query time, both retrieval channels must use the same session scope and stabl
 
 ## Current evaluation limitation
 
-The existing retrieval evaluator is page-oriented and depends on a populated Chroma index plus the embedding stack. The selected test source is a scraped webpage, whose ingestion metadata does not currently include a page number. The test harness needs stable chunk-level references for a meaningful webpage benchmark. No RAG baseline has been run yet; see `docs/run-log.md`.
+The existing retrieval evaluator is page-oriented and depends on a populated Chroma index plus the embedding stack. It is not suitable for the selected PostgreSQL target or page-less webpage source. The new harness needs stable chunk-level references. PostgreSQL runs in Docker and has both required extensions; no retrieval baseline has been run yet. See `docs/run-log.md`.

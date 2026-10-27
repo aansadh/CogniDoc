@@ -23,10 +23,19 @@ Current backend stack:
 
 ## Install and configure
 
-From the repository root, create and activate a virtual environment, then install the backend requirements:
+Start the supporting database services with Docker Compose from `Backend`:
 
 ```bash
 cd Backend
+docker compose up -d mongo postgres
+docker compose ps
+```
+
+MongoDB is published only on `127.0.0.1:27017`; PostgreSQL is published only on `127.0.0.1:5433`. The PostgreSQL image includes `pgvector` and `pg_textsearch`, and Compose initializes both extensions. The default PostgreSQL password is for local development only; do not expose these ports beyond the host.
+
+From the repository root, create and activate a virtual environment, then install the backend requirements:
+
+```bash
 python -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
@@ -51,7 +60,7 @@ EMBEDDING_MODEL=intfloat/e5-small-v2
 HF_CHAT_MODEL=microsoft/phi-4
 ```
 
-The backend creates `Backend/data` and persists its Chroma index under `Backend/chroma_db` when it starts. Use a development database and index when experimenting.
+The current backend still creates `Backend/data` and uses embedded Chroma at `Backend/chroma_db`; it has not yet been migrated to PostgreSQL. PostgreSQL is the selected RAG store for the redesign and evaluation work. MongoDB remains the current metadata store.
 
 ## Run the API
 
@@ -78,3 +87,10 @@ python -m scripts.evaluate_retrieval --dataset path/to/questions.json --index-pa
 ```
 
 See `docs/rag-redesign-lld.md` for the proposed redesign and the baseline blockers found while preparing the first evaluation.
+
+Stop the Docker services when finished:
+
+```bash
+cd Backend
+docker compose down
+```

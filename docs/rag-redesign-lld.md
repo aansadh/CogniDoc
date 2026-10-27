@@ -84,33 +84,33 @@ BM25 is the first retrieval change after the baseline. The recommended target is
 
 ## Infrastructure and vector-store decision
 
-All supporting infrastructure used for development or evaluation must run in Docker. The current application still uses embedded Chroma persistence and has no Docker Compose setup; containerizing the current baseline is a prerequisite, not a reason to change its retrieval behavior silently.
+All supporting infrastructure used for development or evaluation must run in Docker. `Backend/compose.yaml` now defines Dockerized MongoDB and PostgreSQL services. The current application still uses embedded Chroma persistence; the selected PostgreSQL container is for isolated evaluation and the planned target adapter.
 
 | Option | Advantages for CogniDoc | Costs and risks |
 | --- | --- | --- |
 | Chroma | Simple vector-store API; quick local setup; metadata filtering; supports running a Chroma server in Docker. Keeps the existing implementation easy to baseline. | BM25 needs another index/implementation; chunk data and vectors remain separate from Mongo metadata; a second retrieval store must be kept in sync. |
 | PostgreSQL + `pgvector` + `pg_textsearch` | One RAG store for chunk text, metadata, dense vectors, and BM25 indexes; SQL transactions and joins help keep chunk/index updates consistent; uses Docker; `pgvector` supports exact and approximate vector search. `pg_textsearch` provides BM25 and is PostgreSQL-licensed. | Requires SQL schema/migrations and PostgreSQL operations; `pg_textsearch` requires a PostgreSQL 17/18 image with the extension installed and preloaded; HNSW filtering needs tuning because approximate search may scan candidates before applying metadata filters. MongoDB remains for session/file metadata unless a later migration is approved. |
 
-**Recommendation:** use PostgreSQL with `pgvector` and `pg_textsearch` as the target RAG index, while retaining MongoDB for existing account/session/file records in this iteration. This best fits the planned hybrid retrieval and avoids synchronizing separate dense and lexical indexes. Keep the initial baseline on the current Chroma behavior. Then migrate dense retrieval to PostgreSQL and verify dense parity before adding BM25; compare BM25+RRF to that PostgreSQL dense baseline. This separates the storage change from the ranking change.
+**Recommendation:** use PostgreSQL with `pgvector` and `pg_textsearch` as the only RAG index, while retaining MongoDB for existing account/session/file records in this iteration. Do not maintain a Chroma index in parallel. Record the initial dense-only baseline directly on PostgreSQL with the existing E5 model and current chunking behavior, then add the production PostgreSQL dense adapter and verify parity with that baseline. Add BM25+RRF in a separate change and compare it to the PostgreSQL dense-only baseline. This separates ranking behavior from later graph/generation changes without introducing a second RAG store.
 
 PostgreSQL's built-in full-text search is a simpler alternative, but it ranks with `ts_rank`/`ts_rank_cd`, not BM25. `pg_textsearch` is preferred for the stated BM25 requirement; pin the supported PostgreSQL/extension versions in the Docker image and review extension compatibility when upgrading.
 
 ## LangChain removal boundary
 
-Remove direct application use of LangChain chains, document classes, splitters, embeddings wrappers, vector-store wrappers, retrievers, and loaders. Use standard Python dataclasses/Pydantic models, direct Chroma APIs, direct embedding/provider clients, and explicit algorithms.
+Remove direct application use of LangChain chains, document classes, splitters, embeddings wrappers, vector-store wrappers, retrievers, and loaders. Use standard Python dataclasses/Pydantic models, direct PostgreSQL clients for persistence and retrieval, direct embedding/provider clients, and explicit algorithms.
 
 There is a packaging constraint: the current LangGraph Python package declares `langchain-core` as a dependency. Per approval, remove **all LangChain APIs and abstractions from CogniDoc application code**, while accepting `langchain-core` only as LangGraph's transitive dependency. Do not add it directly as an application integration.
 
 ## Evaluation design and baseline status
 
-The intended corpus is the user-selected LangSmith RAG evaluation tutorial URL. Its content was fetched to a temporary file with the existing scraper after installing its missing scraper-only dependencies under `/tmp`; no project dependency files were changed. The repository has no local `chroma_db` index, the application Python environment lacks the Chroma/embedding stack, and the existing evaluation runner expects a populated Chroma index and page-level gold labels. Scraped web content also has no page metadata, so the runner's page-level identifiers would collapse distinct chunks. Docker is installed on the Windows host, but its Linux engine is currently unavailable to this WSL distribution. Therefore no valid application retrieval baseline has been recorded yet; metric-only unit tests are not a substitute.
+The intended corpus is the user-selected LangSmith RAG evaluation tutorial URL. Its content was fetched to a temporary file with the existing scraper after installing its missing scraper-only dependencies under `/tmp`; no project dependency files were changed. The existing evaluator is Chroma/page-oriented and unsuitable for the chosen target. A Docker PostgreSQL 18 service is now healthy with `vector` and `pg_textsearch` installed, but the evaluation runner, E5 model cache, and chunk-level gold labels are not ready yet. Therefore no dense retrieval baseline has been recorded; metric-only unit tests are not a substitute.
 
-Before reporting baseline metrics, prepare a dedicated, isolated test index from the scraped webpage, assign stable source/chunk references, create labeled questions, and run the current dense retrieval path with the existing E5 model. Do not use the application's normal Chroma or MongoDB data for this benchmark. Report Recall@k, MRR, nDCG, hit rate, and per-query/aggregate retrieval latency with corpus, model, chunking, candidate k, and environment details.
+Before reporting baseline metrics, prepare a dedicated, isolated PostgreSQL test database from the scraped webpage, assign stable source/chunk references, create labeled questions, and run dense cosine retrieval with the existing E5 model and current chunker. Do not use application MongoDB data for this benchmark. Report Recall@k, MRR, nDCG, hit rate, and per-query/aggregate retrieval latency with corpus, model, chunking, candidate k, and environment details.
 
 ## Incremental sequence
 
-1. Make Docker engine access available in WSL and prepare an isolated test corpus/index; record current Chroma dense-only baseline.
-2. Migrate only dense storage to PostgreSQL and verify dense retrieval parity against the Chroma baseline.
+1. Prepare an isolated PostgreSQL test corpus/index and record the dense-only baseline.
+2. Implement the production PostgreSQL dense adapter and verify it against the evaluation harness.
 3. Implement only PostgreSQL BM25 retrieval and RRF fusion, behind a disabled-by-default feature/config switch.
 4. Compare PostgreSQL dense-only and dense+BM25/RRF on the same labels; record quality and latency.
 5. Decide whether to keep the change, then separately evaluate section expansion and reranking.

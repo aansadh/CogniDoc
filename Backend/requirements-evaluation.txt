@@ -1,0 +1,11 @@
+# Only dependencies needed to reproduce current chunking, embeddings, and PG retrieval.
+sentence-transformers
+langchain-core
+langchain-text-splitters
+langchain-huggingface
+requests
+beautifulsoup4
+readability-lxml
+selenium
+psycopg[binary]
+pgvector

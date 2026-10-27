@@ -1,0 +1,206 @@
+"""Build an isolated PostgreSQL index from the selected webpage and evaluate dense retrieval.
+
+Run from Backend in Docker, for example:
+    docker compose --profile evaluation run --rm rag-eval --list-chunks
+    docker compose --profile evaluation run --rm rag-eval --dataset tests/data/rag_web_eval.json
+"""
+
+import argparse
+import hashlib
+import json
+import math
+import statistics
+import time
+from pathlib import Path
+
+import psycopg
+from langchain_core.documents import Document
+from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from pgvector.psycopg import register_vector
+
+from rag.evaluation import retrieval_metrics
+from web_extraction.web_scraper import WebScraper
+
+SOURCE_URL = "https://docs.langchain.com/langsmith/evaluate-rag-tutorial"
+EMBEDDING_MODEL_NAME = "intfloat/e5-small-v2"
+VECTOR_DIMENSIONS = 384
+TABLE_NAME = "rag_eval_chunks"
+
+
+def _chunk_reference(index: int, text: str) -> str:
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    return f"tutorial:{index:04d}:{digest}"
+
+
+def _load_source_chunks() -> tuple[str, str, list[dict]]:
+    content = WebScraper(SOURCE_URL).scrape()
+    if not content.strip():
+        raise RuntimeError(f"The scraper returned no content for {SOURCE_URL}")
+
+    source_digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    source_document = Document(
+        page_content=content,
+        metadata={"source": SOURCE_URL, "source_type": "webpage"},
+    )
+    # Match the current application's splitter settings without importing its
+    # Chroma store and reranker dependencies into this isolated evaluation image.
+    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)
+    chunks = splitter.split_documents([source_document])
+    records = [
+        {
+            "chunk_id": _chunk_reference(index, chunk.page_content),
+            "chunk_index": index,
+            "content": chunk.page_content,
+        }
+        for index, chunk in enumerate(chunks)
+    ]
+    return content, source_digest, records
+
+
+def _load_dataset(path: Path, source_digest: str) -> list[dict]:
+    dataset = json.loads(path.read_text(encoding="utf-8"))
+    if dataset.get("source_url") != SOURCE_URL:
+        raise ValueError("The dataset source_url must match the configured tutorial URL.")
+    if dataset.get("source_sha256") != source_digest:
+        raise ValueError("The scraped source changed; review and relabel the gold chunk IDs.")
+
+    cases = dataset.get("cases")
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("The dataset must contain a non-empty cases array.")
+    for index, case in enumerate(cases):
+        if not case.get("id") or not case.get("query"):
+            raise ValueError(f"Dataset case {index} requires id and query fields.")
+        if not isinstance(case.get("relevant_chunk_ids"), list) or not case["relevant_chunk_ids"]:
+            raise ValueError(f"Dataset case {index} requires relevant_chunk_ids.")
+    return cases
+
+
+def _prepare_index(records: list[dict], database_url: str) -> None:
+    embedding_model = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL_NAME)
+    embeddings = embedding_model.embed_documents([record["content"] for record in records])
+
+    with psycopg.connect(database_url) as connection:
+        register_vector(connection)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"""CREATE TABLE IF NOT EXISTS {TABLE_NAME} (
+                    chunk_id TEXT PRIMARY KEY,
+                    chunk_index INTEGER NOT NULL,
+                    content TEXT NOT NULL,
+                    embedding VECTOR({VECTOR_DIMENSIONS}) NOT NULL
+                )"""
+            )
+            cursor.execute(f"TRUNCATE TABLE {TABLE_NAME}")
+            cursor.executemany(
+                f"""INSERT INTO {TABLE_NAME} (chunk_id, chunk_index, content, embedding)
+                    VALUES (%s, %s, %s, %s)""",
+                [
+                    (record["chunk_id"], record["chunk_index"], record["content"], embedding)
+                    for record, embedding in zip(records, embeddings)
+                ],
+            )
+
+
+def _percentile(values: list[float], quantile: float) -> float:
+    ordered = sorted(values)
+    position = max(0, math.ceil(quantile * len(ordered)) - 1)
+    return ordered[position]
+
+
+def evaluate(dataset_path: Path, database_url: str, k: int, source_digest: str, records: list[dict]) -> dict:
+    cases = _load_dataset(dataset_path, source_digest)
+    known_chunk_ids = {record["chunk_id"] for record in records}
+    for case in cases:
+        missing_ids = set(case["relevant_chunk_ids"]) - known_chunk_ids
+        if missing_ids:
+            raise ValueError(f"Case {case['id']} contains unknown gold chunks: {sorted(missing_ids)}")
+
+    embedding_model = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL_NAME)
+    ranked_results = []
+    relevant_results = []
+    latencies_ms = []
+    per_query = []
+
+    with psycopg.connect(database_url) as connection:
+        register_vector(connection)
+        with connection.cursor() as cursor:
+            for case in cases:
+                started_at = time.perf_counter()
+                query_embedding = embedding_model.embed_query(case["query"])
+                cursor.execute(
+                    f"""SELECT chunk_id FROM {TABLE_NAME}
+                        ORDER BY embedding <=> %s::vector
+                        LIMIT %s""",
+                    (query_embedding, k),
+                )
+                ranked_chunk_ids = [row[0] for row in cursor.fetchall()]
+                latency_ms = (time.perf_counter() - started_at) * 1000
+
+                ranked_results.append(ranked_chunk_ids)
+                relevant_results.append(set(case["relevant_chunk_ids"]))
+                latencies_ms.append(latency_ms)
+                per_query.append({
+                    "id": case["id"],
+                    "latency_ms": round(latency_ms, 2),
+                    "ranked_chunk_ids": ranked_chunk_ids,
+                    "relevant_chunk_ids": case["relevant_chunk_ids"],
+                })
+
+    return {
+        "retrieval_mode": "postgresql_pgvector_exact_dense",
+        "source_url": SOURCE_URL,
+        "source_sha256": source_digest,
+        "embedding_model": EMBEDDING_MODEL_NAME,
+        "chunk_count": len(records),
+        "query_count": len(cases),
+        "k": k,
+        "metrics": retrieval_metrics(ranked_results, relevant_results, k),
+        "latency_ms": {
+            "mean": round(statistics.mean(latencies_ms), 2),
+            "p50": round(_percentile(latencies_ms, 0.50), 2),
+            "p95": round(_percentile(latencies_ms, 0.95), 2),
+        },
+        "queries": per_query,
+    }
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", type=Path)
+    parser.add_argument("--database-url", default="postgresql://cognidoc:cognidoc-local-only@postgres:5432/cognidoc")
+    parser.add_argument("--k", type=int, default=5)
+    parser.add_argument("--list-chunks", action="store_true", help="Print chunk IDs and short previews for gold labeling.")
+    args = parser.parse_args()
+    if not args.list_chunks and args.dataset is None:
+        parser.error("--dataset is required unless --list-chunks is used")
+    if args.k < 1:
+        parser.error("--k must be at least 1")
+    return args
+
+
+def main() -> None:
+    args = parse_args()
+    _, source_digest, records = _load_source_chunks()
+    if args.list_chunks:
+        print(json.dumps({
+            "source_url": SOURCE_URL,
+            "source_sha256": source_digest,
+            "chunk_count": len(records),
+            "chunks": [
+                {"chunk_id": record["chunk_id"], "chunk_index": record["chunk_index"], "preview": record["content"][:180]}
+                for record in records
+            ],
+        }, indent=2, ensure_ascii=False))
+        return
+
+    database_url = args.database_url
+    import os
+    database_url = os.getenv("RAG_EVAL_DATABASE_URL", database_url)
+    _prepare_index(records, database_url)
+    report = evaluate(args.dataset, database_url, args.k, source_digest, records)
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

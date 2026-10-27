@@ -29,6 +29,8 @@ python-jose[cryptography]
 httpx
 # deps for handling db operations
 pymongo
+psycopg[binary]
+pgvector
 
 
 # virtual environment: python -m venv venv
